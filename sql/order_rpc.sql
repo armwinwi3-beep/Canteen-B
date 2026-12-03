@@ -147,6 +147,9 @@ begin
   if v_old = 'cancelled' then
     raise exception 'order_cancelled';
   end if;
+  if v_old = 'failed' then
+    raise exception 'order_failed';
+  end if;
 
   update orders set status = p_status where id = p_order_id returning * into v_order;
 

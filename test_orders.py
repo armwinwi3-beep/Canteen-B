@@ -104,6 +104,11 @@ class MerchantOrderTests(unittest.TestCase):
         self.assertEqual(response.status_code, 409)
         notify.assert_not_called()
 
+    def test_failed_order_cannot_change_again(self):
+        response, notify = self.patch_status(db_with_store(rpc_error=("order_failed", "P0001")), "pending")
+        self.assertEqual(response.status_code, 409)
+        notify.assert_not_called()
+
     def test_unknown_order_is_not_found(self):
         response, _ = self.patch_status(db_with_store(rpc_error=("order_not_found", "P0001")))
         self.assertEqual(response.status_code, 404)

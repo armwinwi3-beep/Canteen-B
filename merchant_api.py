@@ -129,6 +129,8 @@ def update_order_status(order_id: str, body: OrderStatusUpdate, background: Back
             raise HTTPException(404, "Order not found") from None
         if message == "order_cancelled":
             raise HTTPException(409, "This order was already cancelled") from None
+        if message == "order_failed":
+            raise HTTPException(409, "ออเดอร์นี้ค้างเกิน 24 ชั่วโมงและถูกปิดเป็นล้มเหลวแล้ว") from None
         raise HTTPException(503, "Unable to update order") from None
     if not isinstance(result, dict) or not isinstance(result.get("order"), dict):
         raise HTTPException(503, "Unable to update order")
