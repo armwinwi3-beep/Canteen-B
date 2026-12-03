@@ -1,5 +1,6 @@
 """Customer identity from LINE. LINE tokens are never Supabase sessions."""
 import os
+import threading
 import time
 from functools import lru_cache
 from uuid import UUID, uuid5
@@ -13,6 +14,8 @@ from parallel import pooled_client_options
 from token_cache import TokenCache
 
 verified_customers = TokenCache()
+# Requests sent together with the same new token wait for one LINE check.
+_verify_locks = [threading.Lock() for _ in range(64)]
 router = APIRouter(prefix="/auth", tags=["customer auth"])
 bearer = HTTPBearer(auto_error=False)
 IDENTITY_NAMESPACE = UUID("8759f361-ef24-4f78-bfd9-8a00ca5d1669")
@@ -68,7 +71,15 @@ def current_customer(credentials: HTTPAuthorizationCredentials = Depends(bearer)
     cached = verified_customers.get(credentials.credentials)
     if cached:
         return cached
-    claims = verify_line_token(credentials.credentials)
+    with _verify_locks[hash(credentials.credentials) % len(_verify_locks)]:
+        cached = verified_customers.get(credentials.credentials)
+        if cached:
+            return cached
+        return _verify_and_save(credentials.credentials)
+
+
+def _verify_and_save(token: str) -> dict:
+    claims = verify_line_token(token)
     # Stable across repeated/concurrent logins; frontend cannot choose identity or role.
     customer = {
         "id": str(uuid5(IDENTITY_NAMESPACE, claims["aud"] + ":" + claims["sub"])),
@@ -85,7 +96,7 @@ def current_customer(credentials: HTTPAuthorizationCredentials = Depends(bearer)
         raise HTTPException(503, "Unable to save customer account") from None
     result = {"id": customer["id"], "display_name": customer["display_name"],
               "picture_url": customer["picture_url"], "role": "customer"}
-    verified_customers.put(credentials.credentials, result, min(float(claims["exp"]), time.time() + 600))
+    verified_customers.put(token, result, min(float(claims["exp"]), time.time() + 600))
     return result
 
 

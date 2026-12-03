@@ -65,6 +65,17 @@ class CustomerAuthTests(unittest.TestCase):
         self.assertEqual(verify.call_count, 1)
         self.assertEqual(db.return_value.table.return_value.upsert.call_count, 1)
 
+    def test_parallel_requests_with_new_token_check_line_once(self):
+        from concurrent.futures import ThreadPoolExecutor
+        def slow_verify(*args, **kwargs):
+            time.sleep(0.2)
+            return Mock(status_code=200, json=lambda: self.claims)
+        with patch('customer_auth.httpx.post', side_effect=slow_verify) as verify, patch('customer_auth.customer_db'):
+            with ThreadPoolExecutor(3) as pool:
+                codes = list(pool.map(lambda _: self.request().status_code, range(3)))
+        self.assertEqual(codes, [200, 200, 200])
+        self.assertEqual(verify.call_count, 1)
+
     def test_expired_cache_entry_verifies_again(self):
         with patch('customer_auth.httpx.post', return_value=Mock(status_code=200, json=lambda: self.claims)) as verify, patch('customer_auth.customer_db'):
             self.request()
