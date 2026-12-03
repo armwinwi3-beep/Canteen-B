@@ -20,7 +20,26 @@ class LineNotificationTests(unittest.TestCase):
             self.assertTrue(line_notifications.notify_order_status(order, "Fah"))
         response.raise_for_status.assert_called_once()
         self.assertEqual(post.call_args.kwargs["json"]["to"], "U123")
-        self.assertIn("อาหารเสร็จแล้ว", post.call_args.kwargs["json"]["messages"][0]["text"])
+        message = post.call_args.kwargs["json"]["messages"][0]
+        self.assertEqual(message["type"], "flex")
+        self.assertIn("FAH-001", message["altText"])
+        self.assertIn("อาหารเสร็จแล้ว", message["altText"])
+
+    def test_card_for_every_status(self):
+        import json
+        items = [{"name": f"เมนู {i}", "qty": 2, "price": 40} for i in range(8)]
+        order = {"order_code": "LUN-007", "total_price": 640}
+        for status in line_notifications.STATUS_TEXT:
+            with self.subTest(status=status):
+                message = line_notifications.build_order_message({**order, "status": status}, "ก๋วยเตี๋ยวลุง", items)
+                text = json.dumps(message, ensure_ascii=False)
+                self.assertIn("LUN-007", text)
+                self.assertIn("ก๋วยเตี๋ยวลุง", text)
+                self.assertIn("฿640", text)
+                self.assertIn("฿80", text)
+                self.assertIn("และอีก 2 รายการ", text)
+                self.assertEqual(("ออเดอร์นี้ถูกยกเลิกแล้ว" in text), status == "cancelled")
+                self.assertLess(len(text.encode()), 30000)
 
 
 if __name__ == "__main__":
