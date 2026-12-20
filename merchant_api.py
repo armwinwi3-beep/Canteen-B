@@ -31,6 +31,11 @@ class OrderStatusUpdate(BaseModel):
     status: str
 
 
+class OrderVoid(BaseModel):
+    reason: str = Field(min_length=1, max_length=200)
+    restock: bool = True
+
+
 class StoreOpenUpdate(BaseModel):
     is_open: bool
 
@@ -145,6 +150,8 @@ def update_order_status(order_id: str, body: OrderStatusUpdate, account=Depends(
             raise HTTPException(409, "This order was already cancelled") from None
         if message == "order_failed":
             raise HTTPException(409, "ออเดอร์นี้ค้างเกิน 24 ชั่วโมงและถูกปิดเป็นล้มเหลวแล้ว") from None
+        if message == "order_voided":
+            raise HTTPException(409, "บิลนี้ถูกวอยด์แล้ว") from None
         raise HTTPException(503, "Unable to update order") from None
     if not isinstance(result, dict) or not isinstance(result.get("order"), dict):
         raise HTTPException(503, "Unable to update order")
@@ -153,6 +160,29 @@ def update_order_status(order_id: str, body: OrderStatusUpdate, account=Depends(
         # Sent before replying: Vercel can freeze the function once the response is out.
         _notify_with_store_name(order, account["store_id"])
     return {"order": order}
+
+
+@router.post("/orders/{order_id}/void")
+def void_order(order_id: str, body: OrderVoid, account=Depends(merchant)):
+    """Take a finished bill out of sales but keep it, with its reason, on record."""
+    reason = body.reason.strip()
+    if not reason:
+        raise HTTPException(422, "กรุณาระบุเหตุผลที่วอยด์บิล")
+    try:
+        result = staff_db().rpc("void_order", {
+            "p_order_id": order_id, "p_merchant_id": account["store_id"],
+            "p_reason": reason, "p_restock": body.restock,
+        }).execute().data
+    except Exception as exc:
+        message, code = _rpc_failure(exc)
+        if message == "order_not_found" or code == "22P02":
+            raise HTTPException(404, "ไม่พบบิลนี้") from None
+        if message == "order_not_completed":
+            raise HTTPException(409, "วอยด์ได้เฉพาะบิลที่ทำเสร็จแล้ว") from None
+        raise HTTPException(503, "วอยด์บิลไม่สำเร็จ กรุณาลองใหม่") from None
+    if not isinstance(result, dict) or not isinstance(result.get("order"), dict):
+        raise HTTPException(503, "วอยด์บิลไม่สำเร็จ กรุณาลองใหม่")
+    return {"order": result["order"]}
 
 
 def _notify_with_store_name(order: dict, store_id: str) -> None:
@@ -198,13 +228,18 @@ def create_expense(body: ExpenseCreate, account=Depends(merchant)):
 def daily_report(day: date, response: Response, account=Depends(merchant)):
     no_cache(response); tz=timezone(timedelta(hours=7)); start=datetime.combine(day,time.min,tz).astimezone(timezone.utc); end=start+timedelta(days=1)
     db=staff_db(); store_id=account["store_id"]
-    orders,products,expenses=run_parallel(
-        lambda: db.table("orders").select("id,total_price").eq("merchant_id",store_id).eq("status","completed").gte("created_at",start.isoformat()).lt("created_at",end.isoformat()).execute().data or [],
+    bills,products,expenses=run_parallel(
+        lambda: db.table("orders").select("id,order_code,customer_name,order_type,total_price,status,created_at,void_reason,voided_at").eq("merchant_id",store_id).in_("status",["completed","voided"]).gte("created_at",start.isoformat()).lt("created_at",end.isoformat()).order("created_at",desc=True).execute().data or [],
         lambda: db.table("products").select("id,name,stock,is_tracking").eq("merchant_id",store_id).execute().data or [],
         lambda: db.table("expenses").select("id,description,amount,expense_date,created_at").eq("merchant_id",store_id).eq("expense_date",day.isoformat()).order("created_at",desc=True).execute().data or [],
     )
-    ids=[o["id"] for o in orders]; items=[]
-    if ids: items=db.table("order_items").select("product_id,name,qty,price,cost").in_("order_id",ids).execute().data or []
+    ids=[o["id"] for o in bills]; bill_items=[]
+    if ids: bill_items=db.table("order_items").select("order_id,product_id,name,qty,price,cost").in_("order_id",ids).execute().data or []
+    # Voided bills are listed but never counted as sales.
+    orders=[o for o in bills if o["status"]=="completed"]; sold={str(o["id"]) for o in orders}
+    items=[i for i in bill_items if str(i["order_id"]) in sold]
+    items_by_bill={}
+    for item in bill_items: items_by_bill.setdefault(str(item["order_id"]),[]).append({key:item[key] for key in ("name","qty","price")})
     product_lookup={str(product["id"]):product for product in products}
     sales_by_product={}
     for item in items:
@@ -218,4 +253,5 @@ def daily_report(day: date, response: Response, account=Depends(merchant)):
         product_sales.append({**sale,"stock":product.get("stock") if product and product.get("is_tracking") else None,"is_tracking":bool(product and product.get("is_tracking"))})
     product_sales.sort(key=lambda item:(-item["quantity"],item["name"]))
     revenue=sum(float(o["total_price"]) for o in orders); cost=sum(int(i["qty"])*float(i.get("cost") or 0) for i in items); expense=sum(float(e["amount"]) for e in expenses)
-    return {"day":day,"revenue":revenue,"cost":cost,"expenses_total":expense,"net_income":revenue-cost-expense,"completed_orders":len(orders),"product_sales":product_sales,"expenses":expenses}
+    return {"day":day,"revenue":revenue,"cost":cost,"expenses_total":expense,"net_income":revenue-cost-expense,"completed_orders":len(orders),"voided_orders":len(bills)-len(orders),"product_sales":product_sales,"expenses":expenses,
+            "bills":[{**bill,"items":items_by_bill.get(str(bill["id"]),[])} for bill in bills]}
