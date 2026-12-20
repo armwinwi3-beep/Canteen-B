@@ -1,7 +1,7 @@
 """Merchant-scoped menu and order management API."""
 from decimal import Decimal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from datetime import date, datetime, time, timedelta, timezone
 from uuid import uuid4
 from pydantic import BaseModel, Field
@@ -115,7 +115,7 @@ def update_product(product_id: str, body: ProductUpdate, account=Depends(merchan
 
 
 @router.patch("/orders/{order_id}")
-def update_order_status(order_id: str, body: OrderStatusUpdate, background: BackgroundTasks, account=Depends(merchant)):
+def update_order_status(order_id: str, body: OrderStatusUpdate, account=Depends(merchant)):
     if body.status not in ORDER_STATUSES:
         raise HTTPException(422, "Invalid order status")
     try:
@@ -136,13 +136,16 @@ def update_order_status(order_id: str, body: OrderStatusUpdate, background: Back
         raise HTTPException(503, "Unable to update order")
     order = result["order"]
     if result.get("changed"):
-        # Sent after the response so the merchant's button reacts immediately.
-        background.add_task(_notify_with_store_name, order, account["store_id"])
+        # Sent before replying: Vercel can freeze the function once the response is out.
+        _notify_with_store_name(order, account["store_id"])
     return {"order": order}
 
 
 def _notify_with_store_name(order: dict, store_id: str) -> None:
-    stores = staff_db().table("stores").select("name").eq("id", store_id).limit(1).execute().data or []
+    try:
+        stores = staff_db().table("stores").select("name").eq("id", store_id).limit(1).execute().data or []
+    except Exception:
+        stores = []  # the status is already saved; a missing name must not fail the request
     notify_order_status(order, stores[0]["name"] if stores else "ร้านอาหาร")
 
 

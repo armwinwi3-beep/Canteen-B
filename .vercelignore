@@ -1,0 +1,13 @@
+main.py
+test_*.py
+set_store_password.py
+docs
+sql
+env
+.env
+node_modules
+package.json
+package-lock.json
+*.txt
+!requirements.txt
+*.md

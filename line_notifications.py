@@ -119,6 +119,15 @@ def build_order_message(order: dict, store_name: str, items: list[dict], orders_
 
 
 def notify_order_status(order: dict, store_name: str) -> bool:
+    """Never raises: the order is already saved, so a failed message must not fail the request."""
+    try:
+        return _send_order_status(order, store_name)
+    except Exception:
+        logger.exception("LINE order notification failed", extra={"order_id": order.get("id"), "status": order.get("status")})
+        return False
+
+
+def _send_order_status(order: dict, store_name: str) -> bool:
     token = os.getenv("LINE_MESSAGING_CHANNEL_ACCESS_TOKEN")
     customer_id = order.get("customer_id")
     status = str(order.get("status") or "")
@@ -132,15 +141,10 @@ def notify_order_status(order: dict, store_name: str) -> bool:
     if not customers:
         return False
     message = build_order_message(order, store_name, items, os.getenv("LINE_ORDERS_URL") or DEFAULT_ORDERS_URL)
-    try:
-        response = httpx.post(
-            "https://api.line.me/v2/bot/message/push",
-            headers={"Authorization": f"Bearer {token}"},
-            json={"to": customers[0]["line_user_id"], "messages": [message]},
-            timeout=10,
-        )
-        response.raise_for_status()
-        return True
-    except (httpx.HTTPError, KeyError, TypeError):
-        logger.exception("LINE order notification failed", extra={"order_id": order.get("id"), "status": status})
-        return False
+    httpx.post(
+        "https://api.line.me/v2/bot/message/push",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"to": customers[0]["line_user_id"], "messages": [message]},
+        timeout=5,
+    ).raise_for_status()
+    return True

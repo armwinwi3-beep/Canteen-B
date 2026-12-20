@@ -1,4 +1,4 @@
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 from uuid import UUID
 
@@ -136,7 +136,7 @@ def public_order_tracking(order_id: UUID, response: Response):
     return {"order":{**order,"store_name":stores[0]["name"] if stores else "ร้านอาหาร","items":items,"position":position,"queue_ahead":position-1 if position else 0,"active_queue":len(active)}}
 
 @router.post("/orders", status_code=201)
-def create_order(body: OrderCreate, background: BackgroundTasks, customer=Depends(current_customer)):
+def create_order(body: OrderCreate, customer=Depends(current_customer)):
     db = customer_db()
     stores = db.table("stores").select("id,name,is_open").eq("id", body.store_id).eq("is_open", True).limit(1).execute().data or []
     if not stores: raise HTTPException(409, "Store is closed")
@@ -148,6 +148,6 @@ def create_order(body: OrderCreate, background: BackgroundTasks, customer=Depend
         "total_price": float(created["total_price"]),
         "status": created["status"],
     }
-    # The LINE push is sent after the response, so the customer is not kept waiting.
-    background.add_task(notify_order_status, order, stores[0]["name"])
+    # Sent before replying: Vercel can freeze the function once the response is out.
+    notify_order_status(order, stores[0]["name"])
     return {"order": {key: value for key, value in order.items() if key != "customer_id"}}

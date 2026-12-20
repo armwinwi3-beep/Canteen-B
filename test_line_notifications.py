@@ -41,6 +41,11 @@ class LineNotificationTests(unittest.TestCase):
                 self.assertEqual(("ออเดอร์นี้ถูกยกเลิกแล้ว" in text), status == "cancelled")
                 self.assertLess(len(text.encode()), 30000)
 
+    def test_database_or_line_failure_never_breaks_the_order(self):
+        order = {"id": "o1", "customer_id": "c", "status": "cooking", "order_code": "A1", "total_price": 1}
+        with patch.dict(os.environ, {"LINE_MESSAGING_CHANNEL_ACCESS_TOKEN": "token"}), patch.object(line_notifications, "staff_db", side_effect=RuntimeError("db down")), self.assertLogs("line_notifications", "ERROR"):
+            self.assertFalse(line_notifications.notify_order_status(order, "Fah"))
+
 
 if __name__ == "__main__":
     unittest.main()
