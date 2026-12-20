@@ -4,7 +4,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from datetime import date, datetime, time, timedelta, timezone
-from uuid import uuid4
+from uuid import UUID, uuid4
 from pydantic import BaseModel, Field
 
 from admin_auth import current_staff, staff_db
@@ -224,6 +224,25 @@ def create_expense(body: ExpenseCreate, account=Depends(merchant)):
     row={"merchant_id":account["store_id"],"description":body.description.strip(),"amount":float(body.amount),"expense_date":body.expense_date.isoformat()}
     if not row["description"]: raise HTTPException(422,"Description is required")
     return {"expense":(staff_db().table("expenses").insert(row).execute().data or [row])[0]}
+
+
+@router.put("/expenses/{expense_id}")
+def update_expense(expense_id: UUID, body: ExpenseCreate, account=Depends(merchant)):
+    description = body.description.strip()
+    if not description:
+        raise HTTPException(422, "กรุณาระบุรายการ")
+    changes = {"description": description, "amount": float(body.amount), "expense_date": body.expense_date.isoformat()}
+    rows = staff_db().table("expenses").update(changes).eq("id", str(expense_id)).eq("merchant_id", account["store_id"]).execute().data or []
+    if not rows:
+        raise HTTPException(404, "ไม่พบรายจ่ายนี้ อาจถูกลบไปแล้ว")
+    return {"expense": rows[0]}
+
+
+@router.delete("/expenses/{expense_id}", status_code=204)
+def delete_expense(expense_id: UUID, account=Depends(merchant)):
+    rows = staff_db().table("expenses").delete().eq("id", str(expense_id)).eq("merchant_id", account["store_id"]).execute().data or []
+    if not rows:
+        raise HTTPException(404, "ไม่พบรายจ่ายนี้ อาจถูกลบไปแล้ว")
 
 PAGE_SIZE = 1000
 BANGKOK = timezone(timedelta(hours=7))
