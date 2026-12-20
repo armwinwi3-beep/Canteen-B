@@ -30,6 +30,11 @@ class ProductUpdate(ProductCreate):
 class OrderStatusUpdate(BaseModel):
     status: str
 
+
+class StoreOpenUpdate(BaseModel):
+    is_open: bool
+
+
 class ExpenseCreate(BaseModel):
     description: str = Field(min_length=1, max_length=200)
     amount: Decimal = Field(gt=0, decimal_places=2)
@@ -81,6 +86,15 @@ def dashboard(response: Response, account=Depends(merchant)):
         "products": products,
         "orders": [{**order, "items": by_order.get(str(order["id"]), [])} for order in orders],
     }
+
+
+@router.patch("/store")
+def update_store_open(body: StoreOpenUpdate, account=Depends(merchant)):
+    """Open or close the merchant's own store for online orders. Walk-in orders always work."""
+    rows = staff_db().table("stores").update({"is_open": body.is_open}).eq("id", account["store_id"]).execute().data or []
+    if not rows:
+        raise HTTPException(404, "Store not found")
+    return {"store": {key: rows[0][key] for key in ("id", "name", "is_open")}}
 
 
 @router.post("/products", status_code=201)
