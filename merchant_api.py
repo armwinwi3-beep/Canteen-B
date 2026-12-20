@@ -1,5 +1,6 @@
 """Merchant-scoped menu and order management API."""
 from decimal import Decimal
+from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from datetime import date, datetime, time, timedelta, timezone
@@ -224,34 +225,89 @@ def create_expense(body: ExpenseCreate, account=Depends(merchant)):
     if not row["description"]: raise HTTPException(422,"Description is required")
     return {"expense":(staff_db().table("expenses").insert(row).execute().data or [row])[0]}
 
+PAGE_SIZE = 1000
+BANGKOK = timezone(timedelta(hours=7))
+
+
+def _fetch_all(build_query) -> list[dict]:
+    """Supabase returns at most 1000 rows per request; a busy month can have more."""
+    rows: list[dict] = []
+    while True:
+        page = build_query().range(len(rows), len(rows) + PAGE_SIZE - 1).execute().data or []
+        rows += page
+        if len(page) < PAGE_SIZE:
+            return rows
+
+
+def _period_range(day: date, period: str) -> tuple[date, date]:
+    """First and last day of the day, Monday-Sunday week or calendar month holding `day`."""
+    if period == "week":
+        first = day - timedelta(days=day.weekday())
+        return first, first + timedelta(days=6)
+    if period == "month":
+        first = day.replace(day=1)
+        return first, (first + timedelta(days=31)).replace(day=1) - timedelta(days=1)
+    return day, day
+
+
+def _totals(orders: list[dict], expenses: list[dict]) -> dict:
+    revenue = sum(float(order["total_price"]) for order in orders)
+    cost = sum(int(item["qty"]) * float(item.get("cost") or 0) for order in orders for item in order["order_items"])
+    expense = sum(float(row["amount"]) for row in expenses)
+    return {"revenue": revenue, "cost": cost, "expenses_total": expense,
+            "net_income": revenue - cost - expense, "completed_orders": len(orders)}
+
+
 @router.get("/reports/daily")
-def daily_report(day: date, response: Response, account=Depends(merchant)):
-    no_cache(response); tz=timezone(timedelta(hours=7)); start=datetime.combine(day,time.min,tz).astimezone(timezone.utc); end=start+timedelta(days=1)
-    db=staff_db(); store_id=account["store_id"]
-    bills,products,expenses=run_parallel(
-        lambda: db.table("orders").select("id,order_code,customer_name,order_type,total_price,status,created_at,void_reason,voided_at").eq("merchant_id",store_id).in_("status",["completed","voided"]).gte("created_at",start.isoformat()).lt("created_at",end.isoformat()).order("created_at",desc=True).execute().data or [],
-        lambda: db.table("products").select("id,name,stock,is_tracking").eq("merchant_id",store_id).execute().data or [],
-        lambda: db.table("expenses").select("id,description,amount,expense_date,created_at").eq("merchant_id",store_id).eq("expense_date",day.isoformat()).order("created_at",desc=True).execute().data or [],
+def sales_report(day: date, response: Response, period: Literal["day", "week", "month"] = "day", account=Depends(merchant)):
+    no_cache(response)
+    first, last = _period_range(day, period)
+    start = datetime.combine(first, time.min, BANGKOK).astimezone(timezone.utc)
+    end = datetime.combine(last, time.min, BANGKOK).astimezone(timezone.utc) + timedelta(days=1)
+    db = staff_db()
+    store_id = account["store_id"]
+    bills, products, expenses = run_parallel(
+        lambda: _fetch_all(lambda: db.table("orders")
+            .select("id,order_code,customer_name,order_type,total_price,status,created_at,void_reason,voided_at,order_items(product_id,name,qty,price,cost)")
+            .eq("merchant_id", store_id).in_("status", ["completed", "voided"])
+            .gte("created_at", start.isoformat()).lt("created_at", end.isoformat())
+            .order("created_at", desc=True).order("id")),
+        lambda: db.table("products").select("id,name,stock,is_tracking").eq("merchant_id", store_id).execute().data or [],
+        lambda: _fetch_all(lambda: db.table("expenses").select("id,description,amount,expense_date,created_at")
+            .eq("merchant_id", store_id).gte("expense_date", first.isoformat()).lte("expense_date", last.isoformat())
+            .order("expense_date", desc=True).order("created_at", desc=True).order("id")),
     )
-    ids=[o["id"] for o in bills]; bill_items=[]
-    if ids: bill_items=db.table("order_items").select("order_id,product_id,name,qty,price,cost").in_("order_id",ids).execute().data or []
     # Voided bills are listed but never counted as sales.
-    orders=[o for o in bills if o["status"]=="completed"]; sold={str(o["id"]) for o in orders}
-    items=[i for i in bill_items if str(i["order_id"]) in sold]
-    items_by_bill={}
-    for item in bill_items: items_by_bill.setdefault(str(item["order_id"]),[]).append({key:item[key] for key in ("name","qty","price")})
-    product_lookup={str(product["id"]):product for product in products}
-    sales_by_product={}
-    for item in items:
-        product_id=str(item.get("product_id") or "")
-        sale=sales_by_product.setdefault(product_id,{"product_id":product_id,"name":item["name"],"quantity":0,"sales":0.0})
-        sale["quantity"]+=int(item["qty"])
-        sale["sales"]+=int(item["qty"])*float(item["price"])
-    product_sales=[]
-    for product_id,sale in sales_by_product.items():
-        product=product_lookup.get(product_id)
-        product_sales.append({**sale,"stock":product.get("stock") if product and product.get("is_tracking") else None,"is_tracking":bool(product and product.get("is_tracking"))})
-    product_sales.sort(key=lambda item:(-item["quantity"],item["name"]))
-    revenue=sum(float(o["total_price"]) for o in orders); cost=sum(int(i["qty"])*float(i.get("cost") or 0) for i in items); expense=sum(float(e["amount"]) for e in expenses)
-    return {"day":day,"revenue":revenue,"cost":cost,"expenses_total":expense,"net_income":revenue-cost-expense,"completed_orders":len(orders),"voided_orders":len(bills)-len(orders),"product_sales":product_sales,"expenses":expenses,
-            "bills":[{**bill,"items":items_by_bill.get(str(bill["id"]),[])} for bill in bills]}
+    orders = [bill for bill in bills if bill["status"] == "completed"]
+
+    stock = {str(product["id"]): product for product in products}
+    sales: dict[str, dict] = {}
+    for item in (item for order in orders for item in order["order_items"]):
+        product_id = str(item.get("product_id") or "")
+        sale = sales.setdefault(product_id, {"product_id": product_id, "name": item["name"], "quantity": 0, "sales": 0.0})
+        sale["quantity"] += int(item["qty"])
+        sale["sales"] += int(item["qty"]) * float(item["price"])
+    product_sales = []
+    for product_id, sale in sales.items():
+        tracked = bool(stock.get(product_id, {}).get("is_tracking"))
+        product_sales.append({**sale, "stock": stock[product_id].get("stock") if tracked else None, "is_tracking": tracked})
+    product_sales.sort(key=lambda sale: (-sale["quantity"], sale["name"]))
+
+    report = {"day": day, "period": period, "start": first, "end": last, **_totals(orders, expenses),
+              "voided_orders": len(bills) - len(orders), "product_sales": product_sales, "expenses": expenses}
+    if period == "day":
+        report["bills"] = [{**{key: value for key, value in bill.items() if key != "order_items"},
+                            "items": [{key: item[key] for key in ("name", "qty", "price")} for item in bill["order_items"]]}
+                           for bill in bills]
+    else:
+        # Long periods show one line per active day; the bills are on the day view.
+        orders_by_day: dict[str, list] = {}
+        expenses_by_day: dict[str, list] = {}
+        for order in orders:
+            local = datetime.fromisoformat(order["created_at"]).astimezone(BANGKOK).date()
+            orders_by_day.setdefault(local.isoformat(), []).append(order)
+        for row in expenses:
+            expenses_by_day.setdefault(str(row["expense_date"]), []).append(row)
+        report["days"] = [{"day": key, **_totals(orders_by_day.get(key, []), expenses_by_day.get(key, []))}
+                          for key in sorted(orders_by_day.keys() | expenses_by_day.keys(), reverse=True)]
+    return report
