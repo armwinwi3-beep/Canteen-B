@@ -8,24 +8,31 @@ from admin_auth import staff_db
 from parallel import run_parallel
 
 logger = logging.getLogger(__name__)
+# "completed" is left out: the customer is holding the food, so no message is sent.
 STATUS_TEXT = {
     "pending": "ร้านได้รับคำสั่งซื้อแล้ว",
     "cooking": "ร้านกำลังทำอาหาร",
-    "completed": "อาหารเสร็จแล้ว มารับได้เลย",
+    "ready": "อาหารเสร็จแล้ว มารับได้เลย",
     "cancelled": "คำสั่งซื้อถูกยกเลิก",
 }
 # Accent colour, soft background and short hint for each status.
 STATUS_STYLE = {
     "pending": ("#B7791F", "#FBF3E2", "รอร้านเริ่มทำอาหารสักครู่"),
     "cooking": ("#23569B", "#E6EEFC", "ใกล้เสร็จแล้ว เราจะแจ้งอีกครั้งเมื่อพร้อมรับ"),
-    "completed": ("#087D46", "#E5F2E8", "แสดงเลขออเดอร์นี้ที่ร้านเพื่อรับอาหาร"),
+    "ready": ("#087D46", "#E5F2E8", "แสดงเลขออเดอร์นี้ที่ร้านเพื่อรับอาหาร"),
     "cancelled": ("#A03224", "#FEE9E6", "หากมีข้อสงสัย กรุณาติดต่อร้าน"),
 }
-STEPS = [("pending", "รับออเดอร์"), ("cooking", "กำลังทำ"), ("completed", "พร้อมรับ")]
+STEPS = [("pending", "รับออเดอร์"), ("cooking", "กำลังทำ"), ("ready", "พร้อมรับ")]
 BRAND = "#173E32"
 MUTED = "#78847D"
 LINE_DIVIDER = "#E5E9E3"
 DEFAULT_ORDERS_URL = "https://liff.line.me/2010896662-9IK1fj4R"
+
+
+def _headline(order: dict) -> str:
+    status = str(order.get("status") or "")
+    slot = order.get("pickup_slot")
+    return f"อาหารเสร็จแล้ว รับได้ที่ช่อง {slot}" if status == "ready" and slot else STATUS_TEXT[status]
 
 
 def _baht(value) -> str:
@@ -64,6 +71,8 @@ def _cancelled_notice(accent: str, soft: str) -> dict:
 def build_order_card(order: dict, store_name: str, items: list[dict], orders_url: str) -> dict:
     status = str(order.get("status") or "")
     accent, soft, hint = STATUS_STYLE[status]
+    if status == "ready" and order.get("pickup_slot"):
+        hint = "เช็กเลขออเดอร์และเมนูให้ตรงก่อนหยิบ"
     code = str(order.get("order_code") or "-")
     item_rows = [
         {"type": "box", "layout": "horizontal", "contents": [
@@ -97,7 +106,7 @@ def build_order_card(order: dict, store_name: str, items: list[dict], orders_url
             {"type": "text", "text": store_name or "ร้านอาหาร", "size": "lg", "color": "#FFFFFF", "weight": "bold", "wrap": True, "margin": "xs"},
         ]},
         "hero": {"type": "box", "layout": "vertical", "backgroundColor": soft, "paddingAll": "lg", "contents": [
-            {"type": "text", "text": STATUS_TEXT[status], "size": "lg", "weight": "bold", "color": accent, "wrap": True},
+            {"type": "text", "text": _headline(order), "size": "lg", "weight": "bold", "color": accent, "wrap": True},
             {"type": "text", "text": hint, "size": "xs", "color": "#55645C", "wrap": True, "margin": "sm"},
         ]},
         "body": {"type": "box", "layout": "vertical", "paddingAll": "lg", "contents": body},
@@ -109,11 +118,10 @@ def build_order_card(order: dict, store_name: str, items: list[dict], orders_url
 
 
 def build_order_message(order: dict, store_name: str, items: list[dict], orders_url: str = DEFAULT_ORDERS_URL) -> dict:
-    status = str(order.get("status") or "")
     return {
         "type": "flex",
         # Shown in the chat list and on phones that cannot render Flex cards.
-        "altText": f"ออเดอร์ {order.get('order_code', '')} · {STATUS_TEXT[status]}",
+        "altText": f"ออเดอร์ {order.get('order_code', '')} · {_headline(order)}",
         "contents": build_order_card(order, store_name, items, orders_url),
     }
 

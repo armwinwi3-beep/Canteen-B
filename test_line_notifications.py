@@ -15,7 +15,7 @@ class LineNotificationTests(unittest.TestCase):
         query = MagicMock()
         query.table.return_value.select.return_value.eq.return_value.limit.return_value.execute.return_value.data = [{"line_user_id": "U123"}]
         response = MagicMock()
-        order = {"id": "o1", "customer_id": "c1", "order_code": "FAH-001", "status": "completed"}
+        order = {"id": "o1", "customer_id": "c1", "order_code": "FAH-001", "status": "ready", "pickup_slot": 3}
         with patch.dict(os.environ, {"LINE_MESSAGING_CHANNEL_ACCESS_TOKEN": "token"}), patch.object(line_notifications, "staff_db", return_value=query), patch.object(line_notifications.httpx, "post", return_value=response) as post:
             self.assertTrue(line_notifications.notify_order_status(order, "Fah"))
         response.raise_for_status.assert_called_once()
@@ -23,7 +23,17 @@ class LineNotificationTests(unittest.TestCase):
         message = post.call_args.kwargs["json"]["messages"][0]
         self.assertEqual(message["type"], "flex")
         self.assertIn("FAH-001", message["altText"])
-        self.assertIn("อาหารเสร็จแล้ว", message["altText"])
+        self.assertIn("รับได้ที่ช่อง 3", message["altText"])
+
+    def test_ready_without_slot_asks_to_collect_at_the_store(self):
+        message = line_notifications.build_order_message({"order_code": "A1", "status": "ready", "pickup_slot": None}, "Fah", [])
+        self.assertIn("มารับได้เลย", message["altText"])
+        self.assertNotIn("ช่อง", message["altText"])
+
+    def test_collected_order_sends_nothing(self):
+        with patch.dict(os.environ, {"LINE_MESSAGING_CHANNEL_ACCESS_TOKEN": "token"}), patch.object(line_notifications, "staff_db") as db:
+            self.assertFalse(line_notifications.notify_order_status({"customer_id": "c", "status": "completed"}, "Fah"))
+            db.assert_not_called()
 
     def test_card_for_every_status(self):
         import json

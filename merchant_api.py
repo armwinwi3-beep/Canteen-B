@@ -13,7 +13,8 @@ from catalog import _rpc_failure, place_order
 from parallel import run_parallel
 
 router = APIRouter(prefix="/merchant", tags=["merchant"])
-ORDER_STATUSES = {"pending", "cooking", "completed", "cancelled"}
+ORDER_STATUSES = {"pending", "cooking", "ready", "completed", "cancelled"}
+PICKUP_SLOTS = 6  # numbered places on the counter; the merchant page shows the same number
 
 
 class ProductCreate(BaseModel):
@@ -30,6 +31,8 @@ class ProductUpdate(ProductCreate):
 
 class OrderStatusUpdate(BaseModel):
     status: str
+    # Only for "ready"; left out when the food is handed over at the counter.
+    slot: int | None = Field(default=None, ge=1, le=PICKUP_SLOTS)
 
 
 class OrderVoid(BaseModel):
@@ -75,7 +78,7 @@ def dashboard(response: Response, account=Depends(merchant)):
     stores, products, orders = run_parallel(
         lambda: db.table("stores").select("id,name,is_open").eq("id", store_id).limit(1).execute().data or [],
         lambda: db.table("products").select("id,name,price,cost,stock,is_tracking,image_url,created_at").eq("merchant_id", store_id).order("created_at").execute().data or [],
-        lambda: db.table("orders").select("id,order_code,customer_name,order_type,total_price,status,created_at").eq("merchant_id", store_id).order("created_at", desc=True).limit(100).execute().data or [],
+        lambda: db.table("orders").select("id,order_code,customer_name,order_type,total_price,status,pickup_slot,created_at").eq("merchant_id", store_id).order("created_at", desc=True).limit(100).execute().data or [],
     )
     if not stores:
         raise HTTPException(404, "Store not found")
@@ -138,15 +141,20 @@ def update_product(product_id: str, body: ProductUpdate, account=Depends(merchan
 def update_order_status(order_id: str, body: OrderStatusUpdate, account=Depends(merchant)):
     if body.status not in ORDER_STATUSES:
         raise HTTPException(422, "Invalid order status")
+    if body.slot is not None and body.status != "ready":
+        raise HTTPException(422, "Only a ready order has a pickup slot")
     try:
         # Locks the order; cancelling returns tracked stock in the same transaction.
         result = staff_db().rpc("set_order_status", {
             "p_order_id": order_id, "p_merchant_id": account["store_id"], "p_status": body.status,
+            "p_slot": body.slot,
         }).execute().data
     except Exception as exc:
         message, code = _rpc_failure(exc)
         if message == "order_not_found" or code == "22P02":
             raise HTTPException(404, "Order not found") from None
+        if message == "slot_taken":
+            raise HTTPException(409, "ช่องนี้มีจานรออยู่แล้ว กรุณาเลือกช่องอื่น") from None
         if message == "order_cancelled":
             raise HTTPException(409, "This order was already cancelled") from None
         if message == "order_failed":
@@ -179,7 +187,7 @@ def void_order(order_id: str, body: OrderVoid, account=Depends(merchant)):
         if message == "order_not_found" or code == "22P02":
             raise HTTPException(404, "ไม่พบบิลนี้") from None
         if message == "order_not_completed":
-            raise HTTPException(409, "วอยด์ได้เฉพาะบิลที่ทำเสร็จแล้ว") from None
+            raise HTTPException(409, "วอยด์ได้เฉพาะบิลที่ลูกค้ารับแล้ว") from None
         raise HTTPException(503, "วอยด์บิลไม่สำเร็จ กรุณาลองใหม่") from None
     if not isinstance(result, dict) or not isinstance(result.get("order"), dict):
         raise HTTPException(503, "วอยด์บิลไม่สำเร็จ กรุณาลองใหม่")
