@@ -30,10 +30,20 @@ class LineNotificationTests(unittest.TestCase):
         self.assertIn("มารับได้เลย", message["altText"])
         self.assertNotIn("ช่อง", message["altText"])
 
-    def test_collected_order_sends_nothing(self):
-        with patch.dict(os.environ, {"LINE_MESSAGING_CHANNEL_ACCESS_TOKEN": "token"}), patch.object(line_notifications, "staff_db") as db:
-            self.assertFalse(line_notifications.notify_order_status({"customer_id": "c", "status": "completed"}, "Fah"))
-            db.assert_not_called()
+    def test_cooking_and_collected_send_nothing(self):
+        for status in ("cooking", "completed"):
+            with self.subTest(status=status), patch.dict(os.environ, {"LINE_MESSAGING_CHANNEL_ACCESS_TOKEN": "token"}), patch.object(line_notifications, "staff_db") as db:
+                self.assertFalse(line_notifications.notify_order_status({"id": "o1", "customer_id": "c", "status": status}, "Fah"))
+                db.assert_not_called()
+
+    def test_button_opens_the_live_page_until_cancelled(self):
+        def action(status):
+            card = line_notifications.build_order_card({"id": "o1", "order_code": "A1", "status": status}, "Fah", [], "https://orders")
+            return card["footer"]["contents"][0]["action"]
+        with patch.dict(os.environ, {}, clear=True):
+            for status in ("pending", "ready"):
+                self.assertEqual((action(status)["label"], action(status)["uri"]), ("ดูสถานะสด", "https://canteen-f.vercel.app/track/o1"))
+            self.assertEqual(action("cancelled")["uri"], "https://orders")
 
     def test_card_for_every_status(self):
         import json
@@ -52,7 +62,7 @@ class LineNotificationTests(unittest.TestCase):
                 self.assertLess(len(text.encode()), 30000)
 
     def test_database_or_line_failure_never_breaks_the_order(self):
-        order = {"id": "o1", "customer_id": "c", "status": "cooking", "order_code": "A1", "total_price": 1}
+        order = {"id": "o1", "customer_id": "c", "status": "ready", "order_code": "A1", "total_price": 1}
         with patch.dict(os.environ, {"LINE_MESSAGING_CHANNEL_ACCESS_TOKEN": "token"}), patch.object(line_notifications, "staff_db", side_effect=RuntimeError("db down")), self.assertLogs("line_notifications", "ERROR"):
             self.assertFalse(line_notifications.notify_order_status(order, "Fah"))
 

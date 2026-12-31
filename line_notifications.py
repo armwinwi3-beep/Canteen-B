@@ -8,25 +8,24 @@ from admin_auth import staff_db
 from parallel import run_parallel
 
 logger = logging.getLogger(__name__)
-# "completed" is left out: the customer is holding the food, so no message is sent.
+# Only these are sent: LINE cannot edit a sent message and each one uses quota.
+# "cooking" and "completed" are shown on the live status page behind the button.
 STATUS_TEXT = {
-    "pending": "ร้านได้รับคำสั่งซื้อแล้ว",
-    "cooking": "ร้านกำลังทำอาหาร",
+    "pending": "ส่งออเดอร์ให้ร้านแล้ว",
     "ready": "อาหารเสร็จแล้ว มารับได้เลย",
     "cancelled": "คำสั่งซื้อถูกยกเลิก",
 }
 # Accent colour, soft background and short hint for each status.
 STATUS_STYLE = {
-    "pending": ("#B7791F", "#FBF3E2", "รอร้านเริ่มทำอาหารสักครู่"),
-    "cooking": ("#23569B", "#E6EEFC", "ใกล้เสร็จแล้ว เราจะแจ้งอีกครั้งเมื่อพร้อมรับ"),
+    "pending": ("#B7791F", "#FBF3E2", "กดดูสถานะสดได้ตลอด เราจะแจ้งอีกครั้งเมื่ออาหารเสร็จ"),
     "ready": ("#087D46", "#E5F2E8", "แสดงเลขออเดอร์นี้ที่ร้านเพื่อรับอาหาร"),
     "cancelled": ("#A03224", "#FEE9E6", "หากมีข้อสงสัย กรุณาติดต่อร้าน"),
 }
-STEPS = [("pending", "รับออเดอร์"), ("cooking", "กำลังทำ"), ("ready", "พร้อมรับ")]
 BRAND = "#173E32"
 MUTED = "#78847D"
 LINE_DIVIDER = "#E5E9E3"
 DEFAULT_ORDERS_URL = "https://liff.line.me/2010896662-9IK1fj4R"
+DEFAULT_TRACK_URL = "https://canteen-f.vercel.app/track"
 
 
 def _headline(order: dict) -> str:
@@ -35,31 +34,21 @@ def _headline(order: dict) -> str:
     return f"อาหารเสร็จแล้ว รับได้ที่ช่อง {slot}" if status == "ready" and slot else STATUS_TEXT[status]
 
 
+def _button(order: dict, orders_url: str) -> dict:
+    """Live status while the order is under way; the order list once it is cancelled."""
+    label, uri = "ดูคำสั่งซื้อของฉัน", orders_url
+    if order.get("id") and order.get("status") != "cancelled":
+        label = "ดูสถานะสด"
+        uri = f"{(os.getenv('LINE_TRACK_URL') or DEFAULT_TRACK_URL).rstrip('/')}/{order['id']}"
+    return {"type": "button", "style": "primary", "color": BRAND, "height": "sm",
+            "action": {"type": "uri", "label": label, "uri": uri}}
+
+
 def _baht(value) -> str:
     try:
         return f"฿{float(value):,.0f}"
     except (TypeError, ValueError):
         return "-"
-
-
-def _progress(status: str, accent: str) -> dict:
-    """Three dots joined by lines; reached steps use the status colour."""
-    reached = [key for key, _ in STEPS].index(status) if status in dict(STEPS) else -1
-    dots, labels = [], []
-    for index, (_, label) in enumerate(STEPS):
-        done = index <= reached
-        if index:
-            dots.append({"type": "box", "layout": "vertical", "flex": 1, "height": "3px",
-                         "backgroundColor": accent if done else LINE_DIVIDER, "contents": []})
-        dots.append({"type": "box", "layout": "vertical", "width": "14px", "height": "14px",
-                     "cornerRadius": "7px", "backgroundColor": accent if done else LINE_DIVIDER, "contents": []})
-        labels.append({"type": "text", "text": label, "size": "xs", "flex": 1,
-                       "align": ["start", "center", "end"][index],
-                       "color": accent if done else MUTED, "weight": "bold" if index == reached else "regular"})
-    return {"type": "box", "layout": "vertical", "spacing": "sm", "margin": "lg", "contents": [
-        {"type": "box", "layout": "horizontal", "alignItems": "center", "contents": dots},
-        {"type": "box", "layout": "horizontal", "contents": labels},
-    ]}
 
 
 def _cancelled_notice(accent: str, soft: str) -> dict:
@@ -86,8 +75,9 @@ def build_order_card(order: dict, store_name: str, items: list[dict], orders_url
     body = [
         {"type": "text", "text": "เลขออเดอร์", "size": "xs", "color": MUTED},
         {"type": "text", "text": code, "size": "3xl", "weight": "bold", "color": BRAND},
-        _cancelled_notice(accent, soft) if status == "cancelled" else _progress(status, accent),
     ]
+    if status == "cancelled":
+        body.append(_cancelled_notice(accent, soft))
     if item_rows:
         body += [{"type": "separator", "margin": "lg", "color": LINE_DIVIDER},
                  {"type": "box", "layout": "vertical", "margin": "lg", "spacing": "sm", "contents": item_rows}]
@@ -111,8 +101,7 @@ def build_order_card(order: dict, store_name: str, items: list[dict], orders_url
         ]},
         "body": {"type": "box", "layout": "vertical", "paddingAll": "lg", "contents": body},
         "footer": {"type": "box", "layout": "vertical", "paddingAll": "md", "contents": [
-            {"type": "button", "style": "primary", "color": BRAND, "height": "sm",
-             "action": {"type": "uri", "label": "ดูคำสั่งซื้อของฉัน", "uri": orders_url}},
+            _button(order, orders_url),
         ]},
     }
 
